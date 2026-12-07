@@ -15,6 +15,14 @@ load("time.star", "time")
 METAR_URL = "https://aviationweather.gov/api/data/metar"
 DEFAULT_STATION = "KEDN"
 TTL = 300  # NOAA updates hourly; 5 min is plenty fresh and polite.
+LOCAL_TZ = "America/Chicago"  # Central. Handles CST/CDT automatically.
+
+# How old an observation has to be before the board starts shouting about it.
+# Deliberately past the hourly cycle: a routine observation issued at :55 is
+# already 65 minutes old just before its replacement lands, so a flat 60 would
+# flash near the end of every single hour and train you to ignore it.
+STALE_MINUTES = 75
+BLINK_FRAMES = 8  # ~0.7s on, ~0.7s off at the root's 90ms frame delay
 
 # Flight-category colors, matching the usual sectional/ForeFlight convention.
 CAT_COLORS = {
@@ -109,6 +117,7 @@ def header(station, cat, color, ob):
                         font = "tom-thumb",
                         color = "#000000",
                     ),
+                    clock(ob, color),
                     render.Text(
                         content = cat + age_flag(ob),
                         font = "tom-thumb",
@@ -119,13 +128,56 @@ def header(station, cat, color, ob):
         ),
     )
 
-def age_flag(ob):
-    """A trailing * means the observation is more than 90 minutes old."""
+def clock(ob, bar_color):
+    """The observation time, blinking once it is stale.
+
+    The off-frames paint the text in the bar's own color rather than blanking
+    it, so the glyphs keep their exact width and the header never shifts.
+    """
+    text = obs_local(ob)
+    on = render.Text(content = text, font = "tom-thumb", color = "#000000")
+
+    if not is_stale(ob):
+        return on
+
+    off = render.Text(content = text, font = "tom-thumb", color = bar_color)
+    frames = []
+    for _ in range(BLINK_FRAMES):
+        frames.append(on)
+    for _ in range(BLINK_FRAMES):
+        frames.append(off)
+    return render.Animation(children = frames)
+
+def is_stale(ob):
+    """True once the observation is older than STALE_MINUTES."""
     obs_time = ob.get("obsTime")
     if obs_time == None:
-        return ""
-    age = time.now().unix - int(obs_time)
-    if age > 90 * 60:
+        return False
+    return (time.now().unix - int(obs_time)) > STALE_MINUTES * 60
+
+def obs_local(ob):
+    """Observation time in Central, 24-hour, e.g. 1655C.
+
+    Absolute rather than relative on purpose. The pushed image freezes the
+    moment it renders, so a relative age ("12m ago") would freeze with it and
+    go on claiming the board is fresh for hours. A fixed clock time goes
+    stale visibly - you compare it against the clock on the wall.
+
+    in_location handles the CST/CDT switch, so this needs no seasonal edit.
+    """
+    obs_time = ob.get("obsTime")
+    if obs_time == None:
+        return "----C"
+    local = time.from_timestamp(int(obs_time)).in_location(LOCAL_TZ)
+    return local.format("1504") + "C"
+
+def age_flag(ob):
+    """A trailing * marks the same staleness the blinking clock shows.
+
+    Redundant on the live board by design - the asterisk survives a still
+    photo or a screenshot, where a blink does not.
+    """
+    if is_stale(ob):
         return "*"
     return ""
 
